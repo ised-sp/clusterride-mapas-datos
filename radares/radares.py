@@ -390,7 +390,17 @@ def main():
         if c["id"] not in seen:
             seen.add(c["id"])
             uniq.append(c)
-    osm_keep = dedupe(official, uniq)
+    # dentro de OpenStreetMap: varias cámaras del mismo cruce o el mismo poste (mismo tipo a menos de 30 m) → una
+    own, grid = [], {}
+    for c in uniq:
+        gy, gx = round(c["lat"] * 2000), round(c["lon"] * 1500)
+        near = [o for dy in (-1, 0, 1) for dx in (-1, 0, 1) for o in grid.get((gy + dy, gx + dx), [])
+                if o["kind"] == c["kind"] and o["dir"] == c["dir"] and meters(o["lon"], o["lat"], c["lon"], c["lat"]) < 30]
+        if near:
+            continue
+        grid.setdefault((gy, gx), []).append(c)
+        own.append(c)
+    osm_keep = dedupe(official, own)
     counts["osm"] = len(osm_keep)
     cams, ids = [], set()
     for c in official + osm_keep:
