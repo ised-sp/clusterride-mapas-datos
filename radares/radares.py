@@ -325,6 +325,58 @@ def osm(data):
     return out
 
 
+# ---------------------------------------------------------------- sentido por la carretera
+ROUTER = os.environ.get("ROUTER", "https://clusterride.clusterapps.es/navegacion")
+
+
+def orient(cams, batch=100):
+    """Pone `dir` (rumbo de la calzada) solo a los radares que están en una calzada de un sentido; None en las de dos."""
+    done = oneway = twoway = far = 0
+    # Por zonas pequeñas: el servidor de rutas manda cada petición a la zona de Europa que contiene todos sus puntos.
+    cams = sorted(cams, key=lambda c: (round(c["lat"] * 2), round(c["lon"] * 2)))
+    for i in range(0, len(cams), batch):
+        part = cams[i:i + batch]
+        body = json.dumps({"locations": [{"lat": c["lat"], "lon": c["lon"]} for c in part], "costing": "motorcycle",
+                           "verbose": True}).encode()
+        res = None
+        for k in range(3):
+            try:
+                req = urllib.request.Request(ROUTER + "/locate", data=body, headers={"Content-Type": "application/json", "User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    res = json.loads(r.read())
+                break
+            except Exception as e:  # noqa: BLE001
+                print("  locate:", e, flush=True)
+                time.sleep(5 * (k + 1))
+        if not isinstance(res, list):
+            for c in part:
+                c["dir"] = None
+            continue
+        for c, loc in zip(part, res):
+            c["dir"] = None
+            edges = [e for e in (loc or {}).get("edges") or [] if (e.get("edge") or {}).get("access", {}).get("motorcycle")]
+            if not edges:
+                far += 1
+                continue
+            dmin = min(e.get("distance", 1e9) for e in edges)
+            if dmin > 40:
+                far += 1
+                continue
+            near = [e for e in edges if e.get("distance", 1e9) <= dmin + 1]
+            way = (near[0].get("edge_info") or {}).get("way_id")
+            same = [e for e in near if (e.get("edge_info") or {}).get("way_id") == way]
+            hs = [e.get("heading") for e in same if e.get("heading") is not None]
+            two = any(abs(((a - b + 540) % 360) - 180) > 150 for a in hs for b in hs)
+            if two or not hs:
+                twoway += 1
+            else:
+                oneway += 1
+                c["dir"] = str(round(hs[0]) % 360)
+            done += 1
+        time.sleep(0.2)
+    print(f"  sentido: {oneway} en calzada de un sentido, {twoway} en doble sentido, {far} lejos de una carretera", flush=True)
+
+
 # ---------------------------------------------------------------- juntar
 def dedupe(official, others):
     """Quita de «others» lo que ya está en lo oficial (mismo tipo, o fijo/tramo, a menos de 150 m)."""
@@ -407,12 +459,13 @@ def main():
         if c["id"] not in ids:
             ids.add(c["id"])
             cams.append(c)
-    # Sentido solo en los tramos (de su principio a su final): un radar de punto avisa en los dos sentidos, porque muchos
-    # multan en ambos aunque estén a un lado (M-601 bajando hacia Villalba) y el sentido de OpenStreetMap no es fiable.
-    for c in cams:
-        if c["kind"] != "tramo":
-            c["dir"] = None
+    # Sentido de los radares de punto (28/11/2026), por la carretera en la que están (nuestro motor de rutas, /locate):
+    # en una carretera de doble sentido (M-601 bajando a Villalba) avisan en los dos sentidos; en una calzada de un solo
+    # sentido (autovía, autopista) solo en el suyo, así no se avisa del de la otra calzada. El sentido de OpenStreetMap no
+    # vale: los «to» de las relaciones dicen solo uno de los sentidos en que multa.
+    orient([c for c in cams if c["kind"] != "tramo"])
     kinds = {}
+    for c in cams:    kinds = {}
     for c in cams:
         kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
     res = {"generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "counts": counts, "kinds": kinds,

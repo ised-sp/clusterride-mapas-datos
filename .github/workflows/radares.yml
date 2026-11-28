@@ -52,7 +52,7 @@ jobs:
         env:
           OSM_OPL: osm/osm.opl
         run: |
-          python3 radares/radares.py nuevo.json
+          ROUTER=https://clusterride.clusterapps.es/navegacion python3 radares/radares.py nuevo.json
           python3 - <<'PY'
           import json, os
           d = json.load(open("nuevo.json"))
