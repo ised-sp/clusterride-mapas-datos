@@ -407,6 +407,11 @@ def main():
         if c["id"] not in ids:
             ids.add(c["id"])
             cams.append(c)
+    # Sentido solo en los tramos (de su principio a su final): un radar de punto avisa en los dos sentidos, porque muchos
+    # multan en ambos aunque estén a un lado (M-601 bajando hacia Villalba) y el sentido de OpenStreetMap no es fiable.
+    for c in cams:
+        if c["kind"] != "tramo":
+            c["dir"] = None
     kinds = {}
     for c in cams:
         kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
