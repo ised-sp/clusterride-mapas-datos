@@ -1201,6 +1201,43 @@ def fix_roundabouts(base, body, out):
         return out
 
 
+# Nombres de OpenStreetMap que suenan mal en voz (28/11/2026): «Carretera Vía de servicio A-6» (así está en el mapa)
+# → «la vía de servicio de la A-6». En las frases en español, con artículo detrás de «tomar», «hacia», «por»…; en los
+# nombres de la vía, «Vía de servicio de la A-6»; en otros idiomas, solo sin el «Carretera» de delante.
+NAMES_FIX = os.environ.get("NOMBRES", "1") == "1"
+_VS = r"(?:Carretera |Calle |Camino )?V[íi]a de [Ss]ervicio(?: de la| de)? ([A-Z]{1,3}-?[0-9A-Z]{1,5})\b"
+_VS_PREP = re.compile(r"\b(tomar|tome|toma|hacia|por|a|en dirección a|incorpórese a|siga por|continúe por)\s+" + _VS, re.I)
+_VS_ANY = re.compile(_VS)
+
+
+def _fix_name_es(t):
+    t = _VS_PREP.sub(lambda m: m.group(1) + " la vía de servicio de la " + m.group(2), t)
+    return _VS_ANY.sub(lambda m: "Vía de servicio de la " + m.group(1), t)
+
+
+def fix_names(body, out):
+    try:
+        if b"rvicio" not in out:
+            return out
+        o = json.loads(out)
+        lang = str(((body.get("directions_options") or {}).get("language") or body.get("language") or "es")
+                   if isinstance(body, dict) else "es").lower()
+        es = lang.startswith("es")
+        fx = _fix_name_es if es else (lambda t: _VS_ANY.sub(lambda m: "Vía de servicio " + m.group(1), t))
+        for lg in (o.get("trip") or {}).get("legs") or []:
+            for m in lg.get("maneuvers", []):
+                for k, v in list(m.items()):
+                    if isinstance(v, str) and "rvicio" in v:
+                        m[k] = fx(v)
+                    elif k in ("street_names", "begin_street_names") and isinstance(v, list):
+                        m[k] = [(_VS_ANY.sub(lambda x: ("Vía de servicio de la " if es else "Vía de servicio ") + x.group(1), n)
+                                 if isinstance(n, str) else n) for n in v]
+        return json.dumps(o).encode()
+    except Exception as e:
+        print("nombres:", e, flush=True)
+        return out
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1240,6 +1277,8 @@ class H(BaseHTTPRequestHandler):
             out = fill_limits(out, pts, drop_shape=isinstance(body.get("filters"), dict) and "shape" not in asked)
         if code == 200 and used and RB_FIX and u.path.rstrip("/") in ("/route", "/optimized_route"):
             out = fix_roundabouts(used, body, out)
+        if code == 200 and NAMES_FIX and u.path.rstrip("/") in ("/route", "/optimized_route"):
+            out = fix_names(body, out)
         # Ninguna zona la ha resuelto entera: si es una ruta, se calcula tramo a tramo entre zonas.
         if code != 200 and u.path.rstrip("/") == "/route" and isinstance(body, dict):
             try:
