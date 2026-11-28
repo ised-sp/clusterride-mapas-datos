@@ -7,14 +7,15 @@ Fuentes (todas abiertas):
   - Servei Català de Trànsit: radares fijos y de tramo de Cataluña, y radares en remolque (TXT, UTM 31N ETRS89).
   - Ayuntamiento de Madrid: radares fijos y de tramo (CSV, CC BY 4.0).
   - OpenStreetMap (© colaboradores de OpenStreetMap, ODbL): highway=speed_camera y relaciones type=enforcement
-    (maxspeed, average_speed = tramo, traffic_signals = semáforo), por países de Europa con Overpass (varios espejos).
+    (maxspeed, average_speed = tramo, traffic_signals = semáforo) de los países de Europa, sacados de los pbf de Geofabrik
+    con osmium (el flujo los deja en OSM_OPL; Overpass se probó y sus servidores públicos no daban abasto).
 
 Salida: {"generated", "counts", "cameras": [[id, kind, lon, lat, end_lon, end_lat, road, direction, max_speed, src], …]}
   kind: fijo | tramo | semaforo | remolque.   direction: rumbo en grados (texto) si se sabe, para avisar solo en ese sentido.
 Lo oficial manda: un radar de OpenStreetMap a menos de 150 m de uno oficial del mismo tipo no se repite.
 
 Uso: python3 radares.py salida.json [carpeta-de-entrada]   (con carpeta, no baja nada: lee dgt.xml, sct.txt, sct-remolc.txt,
-madrid.csv y osm-*.json de ahí; para probar)
+madrid.csv y osm.opl de ahí; para probar)
 """
 import csv, io, json, math, os, re, sys, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
@@ -25,11 +26,6 @@ SCT = "https://transit.gencat.cat/web/.content/documents/seguretat_viaria/radars
 SCT_REMOLC = "https://transit.gencat.cat/web/.content/documents/seguretat_viaria/radars-remolc.txt"
 MADRID = ("https://datos.madrid.es/dataset/300049-0-radares-fijos-moviles/resource/300049-1-radares-fijos-moviles-csv/"
           "download/300049-1-radares-fijos-moviles-csv.csv")
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
-            "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.private.coffee/api/interpreter"]
-# Europa (lo que cubren los mapas y las zonas de rutas), España primero.
-COUNTRIES = ("ES PT AD FR MC IT SM VA MT DE AT CH LI BE NL LU GB IE DK NO SE FI IS EE LV LT PL CZ SK HU SI HR BA RS ME "
-             "MK AL XK GR BG RO MD CY").split()
 
 
 def get(url, data=None, tries=3, timeout=300):
@@ -246,25 +242,42 @@ def speed(v):
     return None
 
 
-def overpass(cc):
-    q = (f'[out:json][timeout:280];area["ISO3166-1"="{cc}"][admin_level=2]->.a;'
-         'node["highway"="speed_camera"](area.a)->.n;rel["type"="enforcement"](area.a)->.r;'
-         '(.n;.r;node(r.r););out body;')
-    for i in range(len(OVERPASS) * 2):
-        url = OVERPASS[i % len(OVERPASS)]
-        raw = get(url, urllib.parse.urlencode({"data": q}).encode(), tries=1, timeout=320)
-        if raw:
-            try:
-                d = json.loads(raw)
-            except ValueError:
-                print(f"  {cc} {url}: no es JSON ({raw[:80]!r})", flush=True)
+def opl_tags(t):
+    def un(v):  # %XX% de OPL
+        return re.sub(r"%([0-9a-fA-F]+)%", lambda m: chr(int(m.group(1), 16)), v)
+    out = {}
+    for kv in t.split(","):
+        if "=" in kv:
+            k, v = kv.split("=", 1)
+            out[un(k)] = un(v)
+    return out
+
+
+def read_opl(path):
+    """Lo filtrado de los pbf de Geofabrik (osmium tags-filter … -f opl): nodos y relaciones como los da Overpass."""
+    elements = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\n").split(" ")
+            if not parts or not parts[0]:
                 continue
-            if "remark" in d and not d.get("elements"):
-                print(f"  {cc} {url}: {d['remark'][:120]}", flush=True)
-                continue
-            return d
-        time.sleep(20)
-    return None
+            kind, oid = parts[0][0], int(parts[0][1:])
+            fields = {p[0]: p[1:] for p in parts[1:] if p}
+            tags = opl_tags(fields.get("T", "")) if fields.get("T") else {}
+            if kind == "n":
+                try:
+                    elements.append({"type": "node", "id": oid, "lon": float(fields["x"]), "lat": float(fields["y"]), "tags": tags})
+                except (KeyError, ValueError):
+                    pass
+            elif kind == "r":
+                mem = []
+                for m in (fields.get("M") or "").split(","):
+                    if not m or "@" not in m:
+                        continue
+                    ref, role = m.split("@", 1)
+                    mem.append({"type": {"n": "node", "w": "way", "r": "relation"}[ref[0]], "ref": int(ref[1:]), "role": role})
+                elements.append({"type": "relation", "id": oid, "tags": tags, "members": mem})
+    return {"elements": elements}
 
 
 def osm(data):
@@ -363,29 +376,15 @@ def main():
     dg = [c for c in official if c["src"] == "dgt"]
     official = dg + dedupe(dg, [c for c in official if c["src"] != "dgt"])
 
-    cache = os.environ.get("CACHE")  # carpeta con lo último bueno de cada país (si Overpass falla, se usa eso)
     allosm, failed = [], []
-    for cc in COUNTRIES:
-        if local:
-            p = os.path.join(local, f"osm-{cc}.json")
-            d = json.load(open(p)) if os.path.exists(p) else None
-        else:
-            d = overpass(cc)
-            time.sleep(5)
-        cp = os.path.join(cache, f"osm-{cc}.json") if cache else None
-        if d is None:
-            failed.append(cc)
-            if cp and os.path.exists(cp):
-                a = json.load(open(cp))
-                print(f"  OSM {cc}: no responde, se usa lo de la última vez ({len(a)})", flush=True)
-                allosm += a
-            continue
-        a = osm(d)
-        print(f"  OSM {cc}: {len(a)}", flush=True)
-        if cp and (a or not os.path.exists(cp)):
-            os.makedirs(cache, exist_ok=True)
-            json.dump(a, open(cp, "w"), separators=(",", ":"))
-        allosm += a
+    opl = os.environ.get("OSM_OPL") or (os.path.join(local, "osm.opl") if local else None)
+    if opl and os.path.exists(opl):
+        allosm = osm(read_opl(opl))
+        print(f"  OSM (Geofabrik): {len(allosm)}", flush=True)
+    else:
+        failed = ["todo"]
+    for cc in (os.environ.get("OSM_FALTAN") or "").split():
+        failed.append(cc)
     seen, uniq = set(), []
     for c in allosm:
         if c["id"] not in seen:
