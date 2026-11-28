@@ -40,12 +40,12 @@ jobs:
               sleep 30
             done
             if [ -z "$ok" ]; then echo "  $c: no se ha podido bajar"; faltan="$faltan $c"; rm -f "$c.pbf"; continue; fi
-            osmium tags-filter -q "$c.pbf" n/highway=speed_camera r/type=enforcement -o "f-$c.pbf" --overwrite
+            osmium tags-filter "$c.pbf" n/highway=speed_camera r/type=enforcement -o "f-$c.pbf" --overwrite
             echo "  $c: $(du -h "$c.pbf" | cut -f1) → $(osmium fileinfo -e -g data.count.nodes "f-$c.pbf") nodos"
             rm -f "$c.pbf"
           done
-          osmium merge -q f-*.pbf -o todo.pbf --overwrite
-          osmium cat -q todo.pbf -f opl -o osm.opl --overwrite
+          osmium merge f-*.pbf -o todo.pbf --overwrite
+          osmium cat todo.pbf -f opl -o osm.opl --overwrite
           wc -l osm.opl
           echo "OSM_FALTAN=$faltan" >> "$GITHUB_ENV"
       - name: Radares
