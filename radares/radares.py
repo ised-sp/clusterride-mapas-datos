@@ -398,6 +398,73 @@ def dedupe(official, others):
     return keep
 
 
+# ---------------------------------------------------------------- normas de cada país (12/12/2026)
+# Suiza, Liechtenstein, Chipre y Macedonia del Norte prohíben los avisos de radares: fuera.
+# Francia (Code de la route, R413-15) prohíbe dar el sitio exacto: solo «zonas de peligro» (como Coyote, Waze o TomTom),
+# de 300 m en ciudad, 2 km en carretera y 4 km en autopista. Aquí cada zona es un círculo cuyo centro NO es el radar
+# (se mueve al azar hasta el 60 % del radio, siempre igual para el mismo radar), así el sitio del radar no sale de los datos.
+# Alemania: la norma prohíbe al conductor usarlos (§ 23 1c StVO); se quedan, como en TomTom.
+BANNED = {"switzerland", "liechtenstein", "cyprus", "macedonia"}
+ZONES = {"france", "monaco"}
+
+
+def zone_of(c):
+    import hashlib
+    road = (c.get("road") or "").upper().replace(" ", "")
+    vmax = c.get("vmax")
+    if c["kind"] == "tramo" and c.get("elon") is not None:
+        half = meters(c["lon"], c["lat"], c["elon"], c["elat"]) / 2
+        lon, lat, r = (c["lon"] + c["elon"]) / 2, (c["lat"] + c["elat"]) / 2, max(1000, half + 500)
+        h = int(hashlib.sha256(c["id"].encode()).hexdigest()[:8], 16)
+        ang, frac = (h % 3600) / 10.0, 0.3
+    else:
+        if road.startswith("A") and road[1:2].isdigit() or (vmax or 0) >= 110:
+            r = 2000
+        elif vmax is not None and vmax <= 50:
+            r = 150
+        else:
+            r = 1000
+        lon, lat = c["lon"], c["lat"]
+        h = int(hashlib.sha256(c["id"].encode()).hexdigest()[:8], 16)
+        ang, frac = (h % 3600) / 10.0, 0.6 * ((h >> 12) % 1000) / 1000.0
+    d = r * frac
+    dlat = d * math.cos(math.radians(ang)) / 111320.0
+    dlon = d * math.sin(math.radians(ang)) / (111320.0 * math.cos(math.radians(lat)))
+    return {"id": "zona:" + hashlib.sha256(c["id"].encode()).hexdigest()[:12], "kind": "zona",
+            "lon": round(lon + dlon, 5), "lat": round(lat + dlat, 5), "elon": None, "elat": None,
+            "road": c.get("road"), "dir": None, "vmax": None, "src": c["src"], "zone_m": int(r)}
+
+
+def country_rules(cams):
+    out, banned, zones = [], 0, 0
+    for c in cams:
+        cc = c.get("cc")
+        if cc in BANNED:
+            banned += 1
+            continue
+        if cc in ZONES:
+            out.append(zone_of(c))
+            zones += 1
+            continue
+        out.append(c)
+    # zonas que se tapan casi del todo (varios radares juntos): una sola
+    keep, grid = [], {}
+    for c in out:
+        if c["kind"] != "zona":
+            keep.append(c)
+            continue
+        gy, gx = round(c["lat"] * 50), round(c["lon"] * 35)
+        near = [o for dy in (-1, 0, 1) for dx in (-1, 0, 1) for o in grid.get((gy + dy, gx + dx), [])
+                if meters(o["lon"], o["lat"], c["lon"], c["lat"]) < 0.5 * min(o["zone_m"], c["zone_m"])]
+        if near:
+            near[0]["zone_m"] = max(near[0]["zone_m"], c["zone_m"])
+            continue
+        grid.setdefault((gy, gx), []).append(c)
+        keep.append(c)
+    print(f"  normas: {banned} quitados (países que lo prohíben), {zones} pasados a zona de peligro", flush=True)
+    return keep, {"prohibidos": banned, "zonas": sum(1 for c in keep if c["kind"] == "zona")}
+
+
 def main():
     outp = sys.argv[1]
     local = sys.argv[2] if len(sys.argv) > 2 else None
@@ -429,8 +496,20 @@ def main():
     official = dg + dedupe(dg, [c for c in official if c["src"] != "dgt"])
 
     allosm, failed = [], []
+    opl_dir = os.environ.get("OSM_OPL_DIR") or (os.path.join(local, "opl") if local else None)
     opl = os.environ.get("OSM_OPL") or (os.path.join(local, "osm.opl") if local else None)
-    if opl and os.path.exists(opl):
+    if opl_dir and os.path.isdir(opl_dir):
+        # Un fichero por país (el de Geofabrik): así cada radar sabe en qué país está (normas de cada país, abajo).
+        for fn in sorted(os.listdir(opl_dir)):
+            if not fn.endswith(".opl"):
+                continue
+            cc = fn[:-4]
+            part = osm(read_opl(os.path.join(opl_dir, fn)))
+            for c in part:
+                c["cc"] = cc
+            allosm += part
+        print(f"  OSM (Geofabrik, por países): {len(allosm)}", flush=True)
+    elif opl and os.path.exists(opl):
         allosm = osm(read_opl(opl))
         print(f"  OSM (Geofabrik): {len(allosm)}", flush=True)
     else:
@@ -464,14 +543,15 @@ def main():
     # sentido (autovía, autopista) solo en el suyo, así no se avisa del de la otra calzada. El sentido de OpenStreetMap no
     # vale: los «to» de las relaciones dicen solo uno de los sentidos en que multa.
     orient([c for c in cams if c["kind"] != "tramo"])
+    cams, legal = country_rules(cams)
+    counts.update(legal)
     kinds = {}
-    for c in cams:    kinds = {}
     for c in cams:
         kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
     res = {"generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "counts": counts, "kinds": kinds,
            "osm_failed": failed,
-           "cameras": [[c["id"], c["kind"], c["lon"], c["lat"], c["elon"], c["elat"], c["road"], c["dir"], c["vmax"], c["src"]]
-                       for c in cams]}
+           "cameras": [[c["id"], c["kind"], c["lon"], c["lat"], c["elon"], c["elat"], c["road"], c["dir"], c["vmax"], c["src"],
+                        c.get("zone_m")] for c in cams]}
     with open(outp, "w") as f:
         json.dump(res, f, ensure_ascii=False, separators=(",", ":"))
     print(json.dumps({k: res[k] for k in ("counts", "kinds", "osm_failed")}, ensure_ascii=False))

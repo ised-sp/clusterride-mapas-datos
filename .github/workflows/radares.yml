@@ -44,13 +44,14 @@ jobs:
             echo "  $c: $(du -h "$c.pbf" | cut -f1) → $(osmium fileinfo -e -g data.count.nodes "f-$c.pbf") nodos"
             rm -f "$c.pbf"
           done
-          osmium merge f-*.pbf -o todo.pbf --overwrite
-          osmium cat todo.pbf -f opl -o osm.opl --overwrite
-          wc -l osm.opl
+          # un OPL por país: el programa sabe así en qué país está cada radar (normas de cada país)
+          mkdir -p opl
+          for f in f-*.pbf; do c="${f#f-}"; c="${c%.pbf}"; osmium cat "$f" -f opl -o "opl/$c.opl" --overwrite; done
+          cat opl/*.opl | wc -l
           echo "OSM_FALTAN=$faltan" >> "$GITHUB_ENV"
       - name: Radares
         env:
-          OSM_OPL: osm/osm.opl
+          OSM_OPL_DIR: osm/opl
         run: |
           ROUTER=https://clusterride.clusterapps.es/navegacion python3 radares/radares.py nuevo.json
           python3 - <<'PY'
