@@ -1,0 +1,74 @@
+# Finlandia: carriles de Digiroad (Väylävirasto, CC BY 4.0) cruzados con OpenStreetMap, cada dos meses (y a mano).
+# Mismo cruce que España (espana/cruzar.py: solo se rellenan vías de OSM sin «lanes», y solo en las clases de vía en
+# que Digiroad coincide al menos un 80 % con OSM). Se publica en la versión fija «finlandia-carriles» (no como la última):
+# https://github.com/ised-sp/clusterride-mapas-datos/releases/download/finlandia-carriles/finlandia-carriles.csv.gz
+name: Finlandia · carriles
+on:
+  schedule:
+    - cron: "7 3 2 */2 *"
+  workflow_dispatch:
+    inputs:
+      bajar_digiroad:
+        description: "Volver a bajar Digiroad (si no, se usa la de la última versión)"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: finlandia
+  cancel-in-progress: false
+jobs:
+  finlandia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programas
+        run: pip install --quiet osmium
+      - name: OpenStreetMap de Finlandia (Geofabrik), a la vez que Digiroad
+        run: |
+          mkdir -p trabajo salida
+          (curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 --max-time 3600 -o trabajo/pais.osm.pbf https://download.geofabrik.de/europe/finland-latest.osm.pbf) > trabajo/osm.log 2>&1 &
+          echo $! > trabajo/osm.pid
+      - name: Carriles de Digiroad
+        timeout-minutes: 240
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.bajar_digiroad }}" = "false" ] && \
+             curl -fsSL --retry 3 -o trabajo/bdtopo.jsonl.gz https://github.com/${{ github.repository }}/releases/download/finlandia-carriles/finlandia-digiroad-carriles.jsonl.gz; then
+            echo "Digiroad de la última versión"
+          else
+            python3 finlandia/descargar_digiroad.py trabajo/bdtopo.jsonl.gz
+          fi
+          cp trabajo/bdtopo.jsonl.gz salida/finlandia-digiroad-carriles.jsonl.gz
+      - name: Esperar a OpenStreetMap
+        run: |
+          while kill -0 "$(cat trabajo/osm.pid)" 2>/dev/null; do sleep 15; done
+          cat trabajo/osm.log
+          ls -lh trabajo
+          test -s trabajo/pais.osm.pbf
+      - name: Cruce
+        env:
+          LAT0: "63.0"
+          FUENTE: "Väylävirasto · Digiroad (CC BY 4.0) · © OpenStreetMap"
+        run: |
+          python3 espana/cruzar.py trabajo/bdtopo.jsonl.gz trabajo/pais.osm.pbf salida/finlandia-carriles.csv salida/finlandia-carriles.json
+          gzip -9 salida/finlandia-carriles.csv
+          ls -lh salida
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Carriles de Finlandia de Digiroad (Väylävirasto, CC BY 4.0) para las vías de OpenStreetMap que no los tienen. $(date -u +%d/%m/%Y)."
+            echo
+            echo '```json'
+            cat salida/finlandia-carriles.json
+            echo '```'
+          } > notas.md
+          if gh release view finlandia-carriles >/dev/null 2>&1; then
+            gh release upload finlandia-carriles salida/finlandia-carriles.csv.gz salida/finlandia-carriles.json salida/finlandia-digiroad-carriles.jsonl.gz --clobber
+            gh release edit finlandia-carriles --notes-file notas.md --latest=false
+          else
+            gh release create finlandia-carriles salida/finlandia-carriles.csv.gz salida/finlandia-carriles.json salida/finlandia-digiroad-carriles.jsonl.gz \
+              --title "Finlandia · carriles" --notes-file notas.md --latest=false
+          fi
