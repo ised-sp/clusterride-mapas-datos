@@ -1,0 +1,76 @@
+# Francia: carriles de la BD TOPO del IGN (Licence Ouverte 2.0) cruzados con OpenStreetMap, cada dos meses (y a mano).
+# Mismo cruce que España (espana/cruzar.py: solo se rellenan vías de OSM sin «lanes», y solo en las clases de vía en
+# que la BD TOPO coincide al menos un 80 % con OSM). Se publica en la versión fija «francia-carriles» (no como la última,
+# que es la de España y la baja el servidor):
+# https://github.com/ised-sp/clusterride-mapas-datos/releases/download/francia-carriles/francia-carriles.csv.gz
+name: Francia · carriles
+on:
+  schedule:
+    - cron: "17 2 2 */2 *"
+  workflow_dispatch:
+    inputs:
+      bajar_bdtopo:
+        description: "Volver a bajar la BD TOPO (si no, se usa la de la última versión)"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: francia
+  cancel-in-progress: false
+jobs:
+  francia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programas
+        run: pip install --quiet osmium
+      - name: OpenStreetMap de Francia (Geofabrik), a la vez que la BD TOPO
+        run: |
+          mkdir -p trabajo salida
+          (curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 --max-time 3600 -o trabajo/france.osm.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf \
+            || curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 --max-time 3600 -o trabajo/france.osm.pbf https://download.openstreetmap.fr/extracts/europe/france-latest.osm.pbf) > trabajo/osm.log 2>&1 &
+          echo $! > trabajo/osm.pid
+      - name: Carriles de la BD TOPO
+        timeout-minutes: 240
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.bajar_bdtopo }}" = "false" ] && \
+             curl -fsSL --retry 3 -o trabajo/bdtopo.jsonl.gz https://github.com/${{ github.repository }}/releases/download/francia-carriles/francia-bdtopo-carriles.jsonl.gz; then
+            echo "BD TOPO de la última versión"
+          else
+            python3 francia/descargar_bdtopo.py trabajo/bdtopo.jsonl.gz
+          fi
+          cp trabajo/bdtopo.jsonl.gz salida/francia-bdtopo-carriles.jsonl.gz
+      - name: Esperar a OpenStreetMap
+        run: |
+          while kill -0 "$(cat trabajo/osm.pid)" 2>/dev/null; do sleep 15; done
+          cat trabajo/osm.log
+          ls -lh trabajo
+          test -s trabajo/france.osm.pbf
+      - name: Cruce
+        env:
+          LAT0: "46.5"
+          FUENTE: "IGN France · BD TOPO (Licence Ouverte 2.0) · © OpenStreetMap"
+        run: |
+          python3 espana/cruzar.py trabajo/bdtopo.jsonl.gz trabajo/france.osm.pbf salida/francia-carriles.csv salida/francia-carriles.json
+          gzip -9 salida/francia-carriles.csv
+          ls -lh salida
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Carriles de Francia de la BD TOPO del IGN (Licence Ouverte 2.0) para las vías de OpenStreetMap que no los tienen. $(date -u +%d/%m/%Y)."
+            echo
+            echo '```json'
+            cat salida/francia-carriles.json
+            echo '```'
+          } > notas.md
+          if gh release view francia-carriles >/dev/null 2>&1; then
+            gh release upload francia-carriles salida/francia-carriles.csv.gz salida/francia-carriles.json salida/francia-bdtopo-carriles.jsonl.gz --clobber
+            gh release edit francia-carriles --notes-file notas.md --latest=false
+          else
+            gh release create francia-carriles salida/francia-carriles.csv.gz salida/francia-carriles.json salida/francia-bdtopo-carriles.jsonl.gz \
+              --title "Francia · carriles" --notes-file notas.md --latest=false
+          fi

@@ -15,6 +15,8 @@ Salida CSV: way_id,lanes (lo que el servidor de rutas pone en su copia de OpenSt
 """
 import collections, csv, gzip, json, math, sys
 
+import os
+
 import osmium
 
 CLASES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
@@ -27,6 +29,9 @@ MIN_CASAN = 0.7
 MIN_ACUERDO = 0.9
 MIN_PUNTOS = 3
 MIN_FIABLE = 0.8       # coincidencia mínima con OSM en esa clase de vía para rellenar con el IGN
+# Latitud de referencia para pasar a metros (40 en España; otro país la pone con LAT0, p. ej. 46,5 en Francia).
+LAT0 = float(os.environ.get("LAT0", "40"))
+FUENTE = os.environ.get("FUENTE", "IGN · IGR Redes de Transporte (CC BY 4.0) · © OpenStreetMap")
 
 
 def xy(lon, lat, lat0):
@@ -52,8 +57,8 @@ def cargar_ign(ruta):
             c = t["c"]
             n += 1
             for (lo1, la1), (lo2, la2) in zip(c, c[1:]):
-                ax, ay = xy(lo1, la1, 40.0)
-                bx, by = xy(lo2, la2, 40.0)
+                ax, ay = xy(lo1, la1, LAT0)
+                bx, by = xy(lo2, la2, LAT0)
                 if ax == bx and ay == by:
                     continue
                 i = len(segs)
@@ -71,7 +76,7 @@ def cercano(segs, rejilla, lon, lat, rumbo_via, dos_sentidos):
     """Tramo del IGN más cercano que vale para esta vía: a una de doble sentido solo le valen los de calzada única
     (mismo significado de «lanes»); a una de un sentido, los de calzada separada, enlace o glorieta, y los de calzada
     única de un sentido."""
-    px, py = xy(lon, lat, 40.0)
+    px, py = xy(lon, lat, LAT0)
     gx, gy = int(lon // CELDA), int(lat // CELDA)
     mejor = None
     for dx in (-1, 0, 1):
@@ -120,8 +125,8 @@ class Vias(osmium.SimpleHandler):
         votos = collections.Counter()
         total = 0
         for (lo1, la1), (lo2, la2) in zip(pts, pts[1:]):
-            ax, ay = xy(lo1, la1, 40.0)
-            bx, by = xy(lo2, la2, 40.0)
+            ax, ay = xy(lo1, la1, LAT0)
+            bx, by = xy(lo2, la2, LAT0)
             largo = math.hypot(bx - ax, by - ay)
             if largo == 0:
                 continue
@@ -175,7 +180,7 @@ def main(ign, pbf, salida, resumen):
          "coincidencia_con_osm": {hw: f"{round(100 * fiable[hw])} % de {h.comparadas[hw]}" for hw in sorted(CLASES)},
          "descartadas_por_clase_poco_fiable": {k[12:]: v for k, v in h.est.items() if k.startswith("descartadas_")},
          "desacuerdos_con_osm": dict(h.desacuerdo.most_common(30)),
-         "fuente": "IGN · IGR Redes de Transporte (CC BY 4.0) · © OpenStreetMap"}
+         "fuente": FUENTE}
     json.dump(r, open(resumen, "w"), ensure_ascii=False, indent=1)
     print(json.dumps(r, ensure_ascii=False, indent=1))
 
