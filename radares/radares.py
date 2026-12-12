@@ -398,6 +398,45 @@ def dedupe(official, others):
     return keep
 
 
+# ---------------------------------------------------------------- Lufop (12/12/2026)
+# Fichero «Zones de danger Europe CSV» de lufop.net (ODbL 1.0, citar «© Lufop»), guardado a mano una vez al mes en
+# radares/lufop/lufop.zip (la descarga pide cuenta del foro). Solo complementa: entra si no hay radar oficial ni de
+# OpenStreetMap a menos de 150 m. Los «móviles» (sitios donde suele ponerse la policía) van como kind «movil»: las apps
+# dicen «posible radar móvil», nunca «radar».
+LUFOP_CC = {"FR": "france", "MC": "monaco", "CH": "switzerland", "LI": "liechtenstein", "CY": "cyprus", "MK": "macedonia",
+            "DE": "germany", "ES": "spain", "PT": "portugal", "AD": "andorra", "IT": "italy", "GB": "great-britain"}
+
+
+def lufop(path):
+    import zipfile, hashlib
+    out = []
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            if not name.lower().endswith(".csv"):
+                continue
+            for line in z.read(name).decode("latin-1").splitlines():
+                m = re.match(r'\s*(-?[\d.]+),\s*(-?[\d.]+),\s*"([A-Z]{2}) Radar ([^"]*)"', line)
+                if not m:
+                    continue
+                lon, lat, cc, t = float(m[1]), float(m[2]), m[3], m[4]
+                if not (-30 < lon < 45 and 27 < lat < 72):
+                    continue
+                if "Mobile" in t:
+                    kind = "movil"
+                elif "Feu Rouge" in t:
+                    kind = "semaforo"
+                elif "Troncon" in t:
+                    kind = "tramo"          # solo el principio: las apps lo tratan como un punto
+                else:
+                    kind = "fijo"
+                vm = re.search(r"(\d{2,3})\s*$", t)
+                hid = hashlib.sha256(f"{lon:.5f},{lat:.5f},{kind}".encode()).hexdigest()[:12]
+                c = cam(f"lufop:{hid}", kind, lon, lat, "lufop", vmax=int(vm[1]) if vm else None)
+                c["cc"] = LUFOP_CC.get(cc, cc.lower())
+                out.append(c)
+    return out
+
+
 # ---------------------------------------------------------------- normas de cada país (12/12/2026)
 # Suiza, Liechtenstein, Chipre y Macedonia del Norte prohíben los avisos de radares: fuera.
 # Francia (Code de la route, R413-15) prohíbe dar el sitio exacto: solo «zonas de peligro» (como Coyote, Waze o TomTom),
@@ -533,8 +572,29 @@ def main():
         own.append(c)
     osm_keep = dedupe(official, own)
     counts["osm"] = len(osm_keep)
+    lpath = os.environ.get("LUFOP_ZIP") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "lufop", "lufop.zip")
+    lufop_keep = []
+    if os.path.exists(lpath):
+        allf = lufop(lpath)
+        # lo de Lufop solo donde no hay nada (oficial ni OpenStreetMap) a menos de 150 m, sea del tipo que sea
+        base = official + osm_keep
+        grid = {}
+        for c in base:
+            grid.setdefault((round(c["lat"] * 200), round(c["lon"] * 150)), []).append(c)
+        seen = set()
+        for c in allf:
+            if c["id"] in seen:
+                continue
+            seen.add(c["id"])
+            gy, gx = round(c["lat"] * 200), round(c["lon"] * 150)
+            if any(meters(o["lon"], o["lat"], c["lon"], c["lat"]) < 150
+                   for dy in (-1, 0, 1) for dx in (-1, 0, 1) for o in grid.get((gy + dy, gx + dx), [])):
+                continue
+            lufop_keep.append(c)
+        print(f"  Lufop: {len(allf)} en el fichero, {len(lufop_keep)} nuevos", flush=True)
+    counts["lufop"] = len(lufop_keep)
     cams, ids = [], set()
-    for c in official + osm_keep:
+    for c in official + osm_keep + lufop_keep:
         if c["id"] not in ids:
             ids.add(c["id"])
             cams.append(c)
