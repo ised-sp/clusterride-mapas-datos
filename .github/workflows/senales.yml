@@ -39,7 +39,9 @@ jobs:
           PRESUPUESTO: ${{ inputs.presupuesto || '40000' }}
         run: |
           [ -n "$MAPILLARY_TOKEN" ] || { echo "Falta el secreto MAPILLARY_TOKEN"; exit 1; }
-          python3 senales/mapillary_velocidad.py "-9.6,35.8,4.4,43.9;-18.3,27.5,-13.3,29.5" senales-velocidad.json.gz estado.json.gz
+          # Toda Europa desde el 12/12/2026 (antes, España, Portugal, Andorra y Canarias): Europa continental e islas,
+          # Canarias, Azores y Madeira. Lo nuevo se pide primero (cada día hasta el cupo de Mapillary) hasta cubrirla.
+          python3 senales/mapillary_velocidad.py "-10.6,34.8,32.0,71.3;-18.3,27.5,-13.3,29.5;-31.5,36.8,-24.5,40.0;-17.5,32.4,-16.2,33.2" senales-velocidad.json.gz estado.json.gz
           # lo de la API de entidades (peligros, adelantar, cruces…): las teselas que falten y las dos salidas juntas
           HILOS=96 TIEMPO_MAX=7200 python3 senales/mapillary_graph.py estado.json.gz senales-velocidad.json.gz senales-ruta.json.gz
           ls -lh senales-velocidad.json.gz senales-ruta.json.gz estado.json.gz
