@@ -1,0 +1,74 @@
+# Noruega: carriles de NVDB (Statens vegvesen, NLOD 2.0) cruzados con OpenStreetMap, cada dos meses (y a mano).
+# Mismo cruce que España (espana/cruzar.py: solo se rellenan vías de OSM sin «lanes», y solo en las clases de vía en
+# que NVDB coincide al menos un 80 % con OSM). Se publica en la versión fija «noruega-carriles» (no como la última):
+# https://github.com/ised-sp/clusterride-mapas-datos/releases/download/noruega-carriles/noruega-carriles.csv.gz
+name: Noruega · carriles
+on:
+  schedule:
+    - cron: "47 2 2 */2 *"
+  workflow_dispatch:
+    inputs:
+      bajar_nvdb:
+        description: "Volver a bajar NVDB (si no, se usa la de la última versión)"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: noruega
+  cancel-in-progress: false
+jobs:
+  noruega:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programas
+        run: pip install --quiet osmium
+      - name: OpenStreetMap de Noruega (Geofabrik), a la vez que NVDB
+        run: |
+          mkdir -p trabajo salida
+          (curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 --max-time 3600 -o trabajo/pais.osm.pbf https://download.geofabrik.de/europe/norway-latest.osm.pbf) > trabajo/osm.log 2>&1 &
+          echo $! > trabajo/osm.pid
+      - name: Carriles de NVDB
+        timeout-minutes: 240
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.bajar_nvdb }}" = "false" ] && \
+             curl -fsSL --retry 3 -o trabajo/bdtopo.jsonl.gz https://github.com/${{ github.repository }}/releases/download/noruega-carriles/noruega-nvdb-carriles.jsonl.gz; then
+            echo "NVDB de la última versión"
+          else
+            python3 noruega/descargar_nvdb.py trabajo/bdtopo.jsonl.gz
+          fi
+          cp trabajo/bdtopo.jsonl.gz salida/noruega-nvdb-carriles.jsonl.gz
+      - name: Esperar a OpenStreetMap
+        run: |
+          while kill -0 "$(cat trabajo/osm.pid)" 2>/dev/null; do sleep 15; done
+          cat trabajo/osm.log
+          ls -lh trabajo
+          test -s trabajo/pais.osm.pbf
+      - name: Cruce
+        env:
+          LAT0: "64.0"
+          FUENTE: "Statens vegvesen · NVDB (NLOD 2.0) · © OpenStreetMap"
+        run: |
+          python3 espana/cruzar.py trabajo/bdtopo.jsonl.gz trabajo/pais.osm.pbf salida/noruega-carriles.csv salida/noruega-carriles.json
+          gzip -9 salida/noruega-carriles.csv
+          ls -lh salida
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Carriles de Noruega de NVDB (Statens vegvesen, NLOD 2.0) para las vías de OpenStreetMap que no los tienen. $(date -u +%d/%m/%Y)."
+            echo
+            echo '```json'
+            cat salida/noruega-carriles.json
+            echo '```'
+          } > notas.md
+          if gh release view noruega-carriles >/dev/null 2>&1; then
+            gh release upload noruega-carriles salida/noruega-carriles.csv.gz salida/noruega-carriles.json salida/noruega-nvdb-carriles.jsonl.gz --clobber
+            gh release edit noruega-carriles --notes-file notas.md --latest=false
+          else
+            gh release create noruega-carriles salida/noruega-carriles.csv.gz salida/noruega-carriles.json salida/noruega-nvdb-carriles.jsonl.gz \
+              --title "Noruega · carriles" --notes-file notas.md --latest=false
+          fi
