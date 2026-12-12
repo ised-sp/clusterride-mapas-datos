@@ -59,7 +59,15 @@ jobs:
         if: steps.toca.outputs.si
         run: |
           mkdir -p trabajo salida
-          curl -fsSL --retry 3 -o trabajo/espana-carriles.csv.gz https://github.com/${{ github.repository }}/releases/latest/download/espana-carriles.csv.gz || true
+          # Carriles oficiales donde OSM no los tiene: España (IGN), Francia (BD TOPO), Noruega (NVDB) y Finlandia
+          # (Digiroad), todos en un solo fichero (way_id,lanes).
+          R=https://github.com/${{ github.repository }}/releases
+          : > trabajo/oficiales.csv
+          for u in latest/download/espana-carriles.csv.gz download/francia-carriles/francia-carriles.csv.gz \
+                   download/noruega-carriles/noruega-carriles.csv.gz download/finlandia-carriles/finlandia-carriles.csv.gz; do
+            curl -fsSL --retry 3 "$R/$u" | gunzip >> trabajo/oficiales.csv || echo "SIN $u"
+          done
+          gzip -c trabajo/oficiales.csv > trabajo/espana-carriles.csv.gz; echo "$(wc -l < trabajo/oficiales.csv) vías con carriles oficiales"
           : > salida/carriles.geojsonl
           for x in ${{ matrix.grupo }}; do
             p=${x%%:*}; mano=""; [ "$x" != "$p" ] && mano=${x#*:}
@@ -108,7 +116,7 @@ jobs:
           [ "$n" -gt 0 ] || { echo "Sin grupos"; exit 1; }
           if [ -z "${{ inputs.solo }}" ] && [ "$n" -lt 9 ]; then echo "Faltan grupos: no se publica"; exit 1; fi
           tile-join -o carriles2.pmtiles --no-tile-size-limit --force \
-            --attribution "© OpenStreetMap · Carriles: IGN (IGR-RT, CC BY 4.0)" partes/*/*.pmtiles
+            --attribution "© OpenStreetMap · Carriles: IGN (IGR-RT, CC BY 4.0), IGN France, Statens vegvesen, Väylävirasto" partes/*/*.pmtiles
           ls -lh carriles2.pmtiles
           S=$(stat -c%s carriles2.pmtiles)
           if [ "$S" -gt 1900000000 ]; then
