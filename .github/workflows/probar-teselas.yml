@@ -1,0 +1,18 @@
+# Prueba a mano de servicios de fotos aéreas: pide cada tesela y dice código, tipo y tamaño.
+name: Probar teselas
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "Direcciones de teselas separadas por espacios"
+        required: true
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          for u in ${{ inputs.urls }}; do
+            r=$(curl -s -o /tmp/t -w "%{http_code} %{content_type}" --max-time 30 -A "ClusterRide" "$u")
+            echo "$r $(stat -c%s /tmp/t 2>/dev/null) $u"
+          done
