@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       entrada:
-        description: "Fichero de la versión suecia-carriles con los tramos de NVDB"
+        description: "Tramos de NVDB: ruta en el repositorio o fichero de la versión suecia-carriles"
         default: "suecia-nvdb-carriles.jsonl.gz"
       publicar:
         description: "Publicar el CSV (si no, solo se ve el resumen)"
@@ -32,7 +32,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p trabajo salida
-          gh release download suecia-carriles -p "${{ inputs.entrada }}" -O trabajo/nvdb.jsonl.gz
+          if [ -f "${{ inputs.entrada }}" ]; then cp "${{ inputs.entrada }}" trabajo/nvdb.jsonl.gz
+          else gh release download suecia-carriles -p "${{ inputs.entrada }}" -O trabajo/nvdb.jsonl.gz; fi
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 --max-time 3600 -o trabajo/pais.osm.pbf https://download.geofabrik.de/europe/sweden-latest.osm.pbf
           ls -lh trabajo
       - name: Cruce
@@ -47,4 +48,7 @@ jobs:
         if: ${{ inputs.publicar }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload suecia-carriles salida/suecia-carriles.csv.gz salida/suecia-carriles.json --clobber
+        run: |
+          gh release view suecia-carriles >/dev/null 2>&1 || gh release create suecia-carriles --title "Suecia · carriles (NVDB, CC0)" --notes "Carriles de NVDB (Trafikverket, Lastkajen, CC0 1.0) cruzados con OpenStreetMap." --latest=false
+          cp trabajo/nvdb.jsonl.gz salida/suecia-nvdb-carriles.jsonl.gz
+          gh release upload suecia-carriles salida/suecia-carriles.csv.gz salida/suecia-carriles.json salida/suecia-nvdb-carriles.jsonl.gz --clobber
