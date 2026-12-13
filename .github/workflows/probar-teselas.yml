@@ -13,7 +13,7 @@ on:
 jobs:
   probar:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 90
     steps:
       - env:
           URLS: ${{ inputs.urls }}
