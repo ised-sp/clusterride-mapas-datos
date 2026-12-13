@@ -11,8 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - run: |
-          for u in ${{ inputs.urls }}; do
+      - env:
+          URLS: ${{ inputs.urls }}
+        run: |
+          for u in $URLS; do
             r=$(curl -s -o /tmp/t -w "%{http_code} %{content_type}" --max-time 30 -A "ClusterRide" "$u")
             echo "$r $(stat -c%s /tmp/t 2>/dev/null) $u"
           done
