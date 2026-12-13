@@ -59,12 +59,13 @@ jobs:
         if: steps.toca.outputs.si
         run: |
           mkdir -p trabajo salida
-          # Carriles oficiales donde OSM no los tiene: España (IGN), Francia (BD TOPO), Noruega (NVDB) y Finlandia
-          # (Digiroad), todos en un solo fichero (way_id,lanes).
+          # Carriles oficiales donde OSM no los tiene: España (IGN), Francia (BD TOPO), Noruega (NVDB), Finlandia
+          # (Digiroad), Suecia (NVDB de Trafikverket) y Austria (GIP), todos en un solo fichero (way_id,lanes).
           R=https://github.com/${{ github.repository }}/releases
           : > trabajo/oficiales.csv
           for u in latest/download/espana-carriles.csv.gz download/francia-carriles/francia-carriles.csv.gz \
-                   download/noruega-carriles/noruega-carriles.csv.gz download/finlandia-carriles/finlandia-carriles.csv.gz; do
+                   download/noruega-carriles/noruega-carriles.csv.gz download/finlandia-carriles/finlandia-carriles.csv.gz \
+                   download/suecia-carriles/suecia-carriles.csv.gz download/austria-carriles/austria-carriles.csv.gz; do
             curl -fsSL --retry 3 "$R/$u" | gunzip >> trabajo/oficiales.csv || echo "SIN $u"
           done
           gzip -c trabajo/oficiales.csv > trabajo/espana-carriles.csv.gz; echo "$(wc -l < trabajo/oficiales.csv) vías con carriles oficiales"
