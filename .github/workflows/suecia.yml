@@ -1,0 +1,50 @@
+# Suecia: carriles de NVDB (Trafikverket, Lastkajen, CC0 1.0) cruzados con OpenStreetMap, a mano.
+# Lastkajen pide entrar con usuario: los GeoPackage se bajan a mano, se pasan a JSON con suecia/convertir_lastkajen.py
+# y ese fichero se sube a la versión fija «suecia-carriles» (suecia-nvdb-carriles.jsonl.gz). Este flujo lo cruza con
+# OpenStreetMap (espana/cruzar.py: solo vías sin «lanes» y solo en las clases en que NVDB coincide al menos un 80 %)
+# y publica suecia-carriles.csv.gz en la misma versión (nunca como la última: esa es la de España).
+name: Suecia · carriles
+on:
+  workflow_dispatch:
+    inputs:
+      entrada:
+        description: "Fichero de la versión suecia-carriles con los tramos de NVDB"
+        default: "suecia-nvdb-carriles.jsonl.gz"
+      publicar:
+        description: "Publicar el CSV (si no, solo se ve el resumen)"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: suecia
+  cancel-in-progress: false
+jobs:
+  suecia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programas
+        run: pip install --quiet osmium
+      - name: Datos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p trabajo salida
+          gh release download suecia-carriles -p "${{ inputs.entrada }}" -O trabajo/nvdb.jsonl.gz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 --max-time 3600 -o trabajo/pais.osm.pbf https://download.geofabrik.de/europe/sweden-latest.osm.pbf
+          ls -lh trabajo
+      - name: Cruce
+        env:
+          LAT0: "62.0"
+          FUENTE: "Trafikverket · NVDB, Lastkajen (CC0 1.0) · © OpenStreetMap"
+        run: |
+          python3 espana/cruzar.py trabajo/nvdb.jsonl.gz trabajo/pais.osm.pbf salida/suecia-carriles.csv salida/suecia-carriles.json
+          cat salida/suecia-carriles.json
+          gzip -9 salida/suecia-carriles.csv
+      - name: Publicar
+        if: ${{ inputs.publicar }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload suecia-carriles salida/suecia-carriles.csv.gz salida/suecia-carriles.json --clobber
