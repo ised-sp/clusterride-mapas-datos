@@ -8,9 +8,10 @@
 set -e
 D=/opt/mobilithek
 mkdir -p "$D"; chmod 700 "$D"
-P=$(ls /var/www/vhosts/clusterapps.es/*.p12 2>/dev/null | head -1 || true)
+P=$(find /var/www/vhosts/clusterapps.es /root /tmp -maxdepth 4 -type f \( -iname "*.p12" -o -iname "*.pfx" \) 2>/dev/null | head -1 || true)
+[ -n "$P" ] && echo "Certificado encontrado: $P"
 if [ -n "$P" ]; then mv "$P" "$D/certificado.p12"; fi
-if [ ! -f "$D/certificado.p12" ]; then echo "Falta el certificado: súbelo a /var/www/vhosts/clusterapps.es/ y vuelve a lanzar esto."; exit 1; fi
+if [ ! -f "$D/certificado.p12" ]; then echo "No encuentro el certificado (.p12 o .pfx). Estos son los ficheros de la raíz del dominio:"; ls -la /var/www/vhosts/clusterapps.es/; exit 1; fi
 if [ ! -s "$D/clave" ]; then
   read -rsp "Contraseña del certificado (la del SMS): " C < /dev/tty; echo
   printf '%s' "$C" > "$D/clave"
